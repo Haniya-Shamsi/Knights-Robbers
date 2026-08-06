@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Knights Kingdom vs Robbers Kingdom</title>
+<style>
+  body { margin: 0; padding: 20px; background: #1a1a1a; font-family: sans-serif; color: #fff; display: flex; justify-content: center; }
+  #game-root { width: 100%; max-width: 680px; position: relative; }
+  canvas { width: 100%; display: block; background: #2a3d2a; border-radius: 8px; border: 1px solid #555; image-rendering: pixelated; }
+  #hud { display: none; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 13px; color: #ccc; }
+  #controls-hint { font-size: 12px; color: #888; margin: 0; }
+  button { cursor: pointer; }
+  .top-btns { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
+</style>
+</head>
+<body>
+<div id="game-root">
+  <canvas id="game" width="680" height="480"></canvas>
+  <div class="top-btns">
+    <button id="settings-btn" style="background:#5a8eea; color:#fff; border:2px solid #1a1a3a; border-radius:6px; padding:8px 12px; font-weight:bold; font-size:13px;">⚙ SETTINGS</button>
+    <button id="rewards-btn" style="background:#ffcc33; color:#2a1a0a; border:2px solid #2a1a0a; border-radius:6px; padding:8px 12px; font-weight:bold; font-size:13px;">★ REWARDS</button>
+  </div>
+  <div id="hud">
+    <span id="hearts">❤❤❤❤❤❤❤❤</span>
+    <span id="zone">Knights Kingdom</span>
+    <span id="gear">Sword: metal · Armor: none</span>
+  </div>
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+    <p id="controls-hint">WASD move · S sword · P pickup · H heal · E enter · M hide</p>
+    <button id="mute-btn" style="font-size:12px; padding:4px 10px;">🔊 sound on</button>
+  </div>
+</div>
+<script>
+(function(){
+  const canvas=document.getElementById('game');
+  const ctx=canvas.getContext('2d');
+  const W=canvas.width,H=canvas.height;
+  const hud=document.getElementById('hud');
+  const heartsEl=document.getElementById('hearts');
+  const zoneEl=document.getElementById('zone');
+  const gearEl=document.getElementById('gear');
+  const hint=document.getElementById('controls-hint');
+  const muteBtn=document.getElementById('mute-btn');
+  const rewardsBtn=document.getElementById('rewards-btn');
+  const settingsBtn=document.getElementById('settings-btn');
+
+  const settings={difficulty:'easy',knightsFollow:true,showDirections:true};
+
+  // ===== AUDIO =====
+  let audioCtx=null,masterGain=null,muted=false,currentMusic=null,musicMode=null;
+  function initAudio(){if(audioCtx)return;try{audioCtx=new(window.AudioContext||window.webkitAudioContext)();masterGain=audioCtx.createGain();masterGain.gain.value=0.35;masterGain.connect(audioCtx.destination);}catch(e){audioCtx=null;}}
+  function tone(ty,f1,f2,dur,vol){if(!audioCtx||muted)return;const t=audioCtx.currentTime,o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type=ty;o.frequency.setValueAtTime(f1,t);o.frequency.exponentialRampToValueAtTime(Math.max(40,f2),t+dur);g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.001,t+dur);o.connect(g);g.connect(masterGain);o.start(t);o.stop(t+dur+0.02);}
+  function sfx(t){if(!audioCtx||muted)return;
+    if(t==='swing')tone('sawtooth',420,120,0.12,0.25);
+    else if(t==='hit')tone('square',180,60,0.15,0.3);
+    else if(t==='hurt')tone('triangle',330,110,0.25,0.35);
+    else if(t==='door')tone('sawtooth',80,40,0.4,0.25);
+    else if(t==='pickup')[660,880,1100].forEach((f,i)=>setTimeout(()=>tone('square',f,f,0.1,0.18),i*60));
+    else if(t==='heal')[523,659,784,1047].forEach((f,i)=>setTimeout(()=>tone('sine',f,f,0.3,0.2),i*50));
+    else if(t==='dragon-roar'){tone('sawtooth',110,55,0.6,0.3);tone('square',165,80,0.6,0.2);}
+    else if(t==='victory')[523,659,784,1047,1319].forEach((f,i)=>setTimeout(()=>tone('triangle',f,f,0.4,0.25),i*150));
+    else if(t==='defeat')[392,330,277,220].forEach((f,i)=>setTimeout(()=>tone('triangle',f,f,0.5,0.3),i*250));
+    else if(t==='menu')tone('square',660,880,0.1,0.15);
+    else if(t==='boat')tone('sine',220,330,0.7,0.22);
+    else if(t==='hide')tone('sine',440,220,0.2,0.15);
+    else if(t==='page'){const at=audioCtx.currentTime;const buf=audioCtx.createBuffer(1,3000,audioCtx.sampleRate);const d=buf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3)*0.5;const src=audioCtx.createBufferSource();src.buffer=buf;const g=audioCtx.createGain();g.gain.value=0.15;src.connect(g);g.connect(masterGain);src.start(at);}
+  }
+  function startMusic(m){if(!audioCtx||muted)return;if(musicMode===m&&currentMusic)return;stopMusic();musicMode=m;
+    const tr={story:{n:[330,392,440,392,330,294,262,294],d:0.6,t:'triangle',v:0.08},adventure:{n:[392,494,587,494,523,587,494,392,440,523,440,392],d:0.32,t:'square',v:0.06},sea:{n:[330,392,330,262,294,330,262,196,220,262,330,392],d:0.4,t:'triangle',v:0.07},sky:{n:[523,587,659,784,659,587,523,440,494,523,659,784],d:0.28,t:'square',v:0.06},city:{n:[294,330,392,330,262,330,294,220,262,294,330,392],d:0.3,t:'sawtooth',v:0.06},throne:{n:[196,220,247,220,196,165,147,165,196,220,247,294],d:0.24,t:'sawtooth',v:0.07},victory:{n:[523,659,784,1047,784,659,523,659],d:0.3,t:'triangle',v:0.08}}[m];
+    if(!tr)return;let i=0;const p=()=>{if(!currentMusic||muted)return;const t=audioCtx.currentTime,o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type=tr.t;o.frequency.value=tr.n[i];g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(tr.v,t+0.03);g.gain.exponentialRampToValueAtTime(0.001,t+tr.d);o.connect(g);g.connect(masterGain);o.start(t);o.stop(t+tr.d+0.05);if(i%2===0){const bo=audioCtx.createOscillator(),bg=audioCtx.createGain();bo.type='triangle';bo.frequency.value=tr.n[i]/2;bg.gain.setValueAtTime(0,t);bg.gain.linearRampToValueAtTime(tr.v*0.6,t+0.02);bg.gain.exponentialRampToValueAtTime(0.001,t+tr.d*1.5);bo.connect(bg);bg.connect(masterGain);bo.start(t);bo.stop(t+tr.d*1.5+0.05);}i=(i+1)%tr.n.length;};p();currentMusic=setInterval(p,tr.d*1000);}
+  function stopMusic(){if(currentMusic){clearInterval(currentMusic);currentMusic=null;}musicMode=null;}
+  function musicForState(){if(state==='story')startMusic('story');else if(state==='intro'||state==='play')startMusic('adventure');else if(state==='boat')startMusic('sea');else if(state==='level2'||state==='flying')startMusic('sky');else if(state==='level3')startMusic(level3.inThroneRoom?'throne':'city');else if(state==='win')startMusic('victory');}
+
+  muteBtn.onclick=()=>{initAudio();muted=!muted;muteBtn.textContent=muted?'🔇 sound off':'🔊 sound on';if(muted)stopMusic();else musicForState();};
+  rewardsBtn.onclick=()=>{initAudio();showRewards=!showRewards;showSettings=false;sfx('menu');rewardsBtn.textContent=showRewards?'✕ CLOSE':'★ REWARDS';};
+  settingsBtn.onclick=()=>{initAudio();showSettings=!showSettings;showRewards=false;sfx('menu');settingsBtn.textContent=showSettings?'✕ CLOSE':'⚙ SETTINGS';};
+
+  // ===== GAME STATE =====
+  let state='story',storyPage=0,showRewards=false,showSettings=false;
+  const storyPages=[
+    {title:"The Tale of Two Kingdoms",body:"Two great forces stood divided.\n\nWest: the Knights Kingdom — sworn to free the villagers.\n\nEast: the Robbers Kingdom — hungry to rule the city."},
+    {title:"The Three Trials",body:"Hunt the Robber King in the wilds.\n\nSail. Battle dragon-riders in the sky.\n\nStorm the city — the king and queen await."},
+    {title:"The Pact of War",body:"Whoever's king falls first... loses.\n\nClick ⚙ for settings. Click ★ for rewards."},
+    {title:"Press SPACE to begin",body:""}
+  ];
+  let introTimer=0;const introScenes=['castle','dragon','robber','pickup','final'];
+
+  // ===== MAP =====
+  const MAP_W=30,MAP_H=20,TILE=32;
+  function buildMap(){const m=[];for(let y=0;y<MAP_H;y++){const r=[];for(let x=0;x<MAP_W;x++){let t=0;
+    if(x>3&&x<8&&y>2&&y<7)t=1;if(x>5&&x<9&&y>12&&y<17)t=1;
+    if(y<3&&x>9&&x<20)t=2;if(y>1&&y<5&&x>14&&x<18)t=2;
+    if(x>17&&x<26&&y>5&&y<14)t=3;
+    if(y>15&&x>10&&x<22)t=4;if(y===17&&x>9&&x<23)t=4;
+    if(x===2&&y===10)t=6;if(x===27&&y===10)t=7;
+    if(x===12&&y===2)t=8;if(x===19&&y===3)t=8;
+    if(x===21&&y===8)t=9;if(x===6&&y===5)t=9;
+    r.push(t);}m.push(r);}return m;}
+  const map=buildMap();
+
+  const player={x:3*TILE+8,y:10*TILE+8,w:16,h:16,hearts:8,maxHearts:8,sword:1,armor:0,bow:0,swinging:0,facing:1,invuln:0};
+  const dock={x:21*TILE+8,y:16*TILE+8};
+
+  const enemies=[];
+  function spawnEnemies(){enemies.length=0;const easy=settings.difficulty==='easy';
+    [[20,7],[23,10],[24,11],[19,12]].forEach(([tx,ty])=>enemies.push({x:tx*TILE+8,y:ty*TILE+8,hearts:easy?3:5,maxH:easy?3:5,type:'robber'}));
+    enemies.push({x:12*TILE+8,y:4*TILE+8,hearts:easy?6:10,maxH:easy?6:10,type:'dragon'});
+    enemies.push({x:26*TILE+8,y:9*TILE+8,hearts:easy?12:24,maxH:easy?12:24,type:'king'});}
+  spawnEnemies();
+
+  const pickups=[];
+  function spawnPickups(){pickups.length=0;[[21,7],[23,11],[24,8],[20,10],[22,12],[9,10],[14,8]].forEach(([x,y])=>pickups.push({x:x*TILE+12,y:y*TILE+12}));}
+  spawnPickups();
+
+  let interior=null,kingDefeated=false;
+  function enterInterior(kind,tx,ty){sfx('door');const items=[];
+    if(kind==='cave'){if(tx===12){items.push({x:120,y:120,kind:'sword',tier:1});items.push({x:200,y:200,kind:'armor',tier:1});}if(tx===19){items.push({x:140,y:140,kind:'sword',tier:2});items.push({x:240,y:180,kind:'bow',tier:1});}}
+    else if(kind==='crack'){if(tx===21)items.push({x:160,y:160,kind:'armor',tier:2});if(tx===6){items.push({x:200,y:200,kind:'sword',tier:3});items.push({x:300,y:160,kind:'armor',tier:3});}}
+    else if(kind==='knight_castle')items.push({x:340,y:240,kind:'heart-full'});
+    interior={kind,tx,ty,items,exit:{x:340,y:430},_px:340,_py:400};}
+
+  // ===== LEVEL 2 (SKY) =====
+  const sky={knight:{x:80,y:240,hearts:8,maxHearts:8},enemies:[],bullets:[],fireballs:[],spawnTimer:60,kingRider:null,bossDefeated:false,cloudOffset:0,_kills:0};
+  function startLevel2(){state='level2';stopMusic();sfx('dragon-roar');startMusic('sky');sky.knight.x=80;sky.knight.y=240;sky.knight.maxHearts=player.maxHearts;sky.knight.hearts=player.maxHearts;sky.enemies=[];sky.bullets=[];sky.fireballs=[];sky.spawnTimer=60;sky.kingRider=null;sky.bossDefeated=false;sky._kills=0;}
+  const boat={x:80,y:240,progress:0};
+  function startBoat(){state='boat';stopMusic();sfx('boat');startMusic('sea');boat.x=80;boat.y=240;boat.progress=0;}
+
+  // ===== LEVEL 3 (CITY) =====
+  const level3={inThroneRoom:false,flying:{progress:0},currentRoom:0,rooms:[],knight:{x:340,y:420,hearts:8,maxHearts:8,invuln:0,swinging:0,facing:1,hidden:false},bossDone:false};
+  function buildRoom(i){const easy=settings.difficulty==='easy';
+    if(i===0)return{title:'CITY STREETS',bg:'#3a3a4a',guards:[{x:200,y:200,hearts:easy?2:4,maxH:easy?2:4,type:'knight'},{x:480,y:240,hearts:easy?2:4,maxH:easy?2:4,type:'knight'}],bushes:[{x:120,y:140,r:24},{x:560,y:120,r:24}],items:[{x:340,y:200,kind:'heart-full'}],nextDoor:{x:340,y:100,label:'CASTLE GATE'}};
+    if(i===1)return{title:'ARMORY',bg:'#2a2a3a',guards:[{x:160,y:200,hearts:easy?2:4,maxH:easy?2:4,type:'knight'},{x:340,y:180,hearts:easy?2:4,maxH:easy?2:4,type:'knight'},{x:520,y:200,hearts:easy?2:4,maxH:easy?2:4,type:'knight'}],bushes:[{x:80,y:340,r:22},{x:600,y:340,r:22}],items:[{x:340,y:300,kind:'sword',tier:3}],prevDoor:{x:60,y:240,label:'BACK'},nextDoor:{x:340,y:100,label:'GREAT HALL'}};
+    if(i===2)return{title:'GREAT HALL',bg:'#3a2a1a',guards:[{x:140,y:180,hearts:easy?2:4,maxH:easy?2:4,type:'knight'},{x:540,y:180,hearts:easy?2:4,maxH:easy?2:4,type:'knight'},{x:240,y:280,hearts:easy?2:4,maxH:easy?2:4,type:'knight'},{x:440,y:280,hearts:easy?2:4,maxH:easy?2:4,type:'knight'}],bushes:[{x:60,y:180,r:22},{x:620,y:180,r:22}],items:[{x:340,y:240,kind:'armor',tier:3}],prevDoor:{x:60,y:240,label:'BACK'},nextDoor:{x:340,y:100,label:'THRONE'}};
+    if(i===3)return{title:'THRONE ROOM',bg:'#1a0a1a',guards:[{x:240,y:180,hearts:easy?12:20,maxH:easy?12:20,type:'cityking'},{x:440,y:180,hearts:easy?10:18,maxH:easy?10:18,type:'queen'}],bushes:[{x:80,y:340,r:22},{x:600,y:340,r:22}],items:[],prevDoor:{x:60,y:240,label:'BACK'},isThrone:true};}
+  function startLevel3(){state='flying';stopMusic();sfx('dragon-roar');startMusic('sky');level3.flying.progress=0;}
+  function enterCity(){state='level3';stopMusic();startMusic('city');level3.currentRoom=0;level3.rooms=[buildRoom(0),buildRoom(1),buildRoom(2),buildRoom(3)];level3.knight.x=340;level3.knight.y=420;level3.knight.maxHearts=player.maxHearts;level3.knight.hearts=player.maxHearts;level3.knight.hidden=false;level3.knight.invuln=0;level3.bossDone=false;level3.inThroneRoom=false;}
+
+  // ===== INPUT =====
+  const keys={};let ePressed=false,mPressed=false;
+  window.addEventListener('keydown',e=>{initAudio();const k=e.key.toLowerCase();
+    if(state==='story'){if(e.key===' '||e.key==='Enter'){sfx('page');storyPage++;if(storyPage>=storyPages.length){state='intro';introTimer=0;startMusic('adventure');}else startMusic('story');}return;}
+    if(state==='intro'){if(e.key===' '||e.key==='Enter'){state='play';hud.style.display='flex';hint.style.display='block';startMusic('adventure');}return;}
+    if(state==='win'||state==='lose'){if(e.key===' ')resetGame();return;}
+    keys[k]=true;
+    if(k==='s'&&(state==='play'||state==='level3')){if(state==='play'&&player.swinging===0){sfx('swing');player.swinging=12;}else if(state==='level3'&&level3.knight.swinging===0){sfx('swing');level3.knight.swinging=12;}}
+    if(k==='h')doHeal();
+    if(k==='p')doPickup();
+    if(k==='e'&&!ePressed){ePressed=true;doAction();}
+    if(k==='m'&&!mPressed){mPressed=true;doHide();}
+    if(state==='level2'&&k===' '){sky.bullets.push({x:sky.knight.x+24,y:sky.knight.y,vx:8});sfx('swing');}
+    if(['w','a','s','d','h','p','e','m',' '].includes(k))e.preventDefault();
+  });
+  window.addEventListener('keyup',e=>{const k=e.key.toLowerCase();keys[k]=false;if(k==='e')ePressed=false;if(k==='m')mPressed=false;});
+  canvas.addEventListener('click',()=>{initAudio();if(audioCtx&&audioCtx.state==='suspended')audioCtx.resume();if(state==='story'&&!currentMusic)startMusic('story');});
+
+  function doHeal(){if(state==='play'){if(player.hearts<player.maxHearts){player.hearts++;sfx('heal');}}else if(state==='level3'){if(level3.knight.hearts<level3.knight.maxHearts){level3.knight.hearts++;sfx('heal');}}}
+  function doPickup(){if(state!=='play')return;if(interior){for(let i=interior.items.length-1;i>=0;i--){const it=interior.items[i];if(Math.hypot(it.x-interior._px,it.y-interior._py)<32){grant(it);sfx('pickup');interior.items.splice(i,1);return;}}}else{for(let i=pickups.length-1;i>=0;i--){const p=pickups[i];if(Math.hypot(p.x-player.x,p.y-player.y)<28){player.maxHearts++;player.hearts++;sfx('pickup');pickups.splice(i,1);return;}}}}
+  function grant(it){if(it.kind==='sword')player.sword=Math.max(player.sword,it.tier);else if(it.kind==='armor'){player.armor=Math.max(player.armor,it.tier);player.maxHearts=8+it.tier*2;player.hearts=player.maxHearts;}else if(it.kind==='bow')player.bow=1;else if(it.kind==='heart-full'){player.hearts=player.maxHearts;sfx('heal');}}
+  function doAction(){if(state==='play'){if(kingDefeated&&!interior&&Math.hypot(player.x-dock.x,player.y-dock.y)<40){startBoat();return;}if(interior){sfx('door');interior=null;startMusic('adventure');}else{const tx=Math.floor((player.x+8)/TILE),ty=Math.floor((player.y+8)/TILE),t=map[ty]&&map[ty][tx];if(t===8)enterInterior('cave',tx,ty);else if(t===9)enterInterior('crack',tx,ty);else if(t===6)enterInterior('knight_castle',tx,ty);else if(t===7)enterInterior('robber_castle',tx,ty);}}else if(state==='level3')tryRoomChange();}
+  function doHide(){if(state!=='level3')return;const room=level3.rooms[level3.currentRoom];const near=room.bushes.some(b=>Math.hypot(level3.knight.x-b.x,level3.knight.y-b.y)<b.r+10);if(near){level3.knight.hidden=!level3.knight.hidden;sfx('hide');}}
+  function tryRoomChange(){const room=level3.rooms[level3.currentRoom],k=level3.knight;
+    for(let i=room.items.length-1;i>=0;i--){const it=room.items[i];if(Math.hypot(it.x-k.x,it.y-k.y)<32){if(it.kind==='heart-full'){k.hearts=k.maxHearts;sfx('heal');}else if(it.kind==='sword'){player.sword=Math.max(player.sword,it.tier);sfx('pickup');}else if(it.kind==='armor'){player.armor=Math.max(player.armor,it.tier);k.maxHearts=8+it.tier*2;k.hearts=k.maxHearts;player.maxHearts=k.maxHearts;sfx('pickup');}room.items.splice(i,1);return;}}
+    if(room.nextDoor&&Math.hypot(k.x-room.nextDoor.x,k.y-room.nextDoor.y)<44){const ad=room.guards.every(g=>g.hearts<=0);if(!ad){sfx('door');return;}sfx('door');level3.currentRoom++;k.x=340;k.y=420;level3.inThroneRoom=(level3.currentRoom===3);musicForState();return;}
+    if(room.prevDoor&&Math.hypot(k.x-room.prevDoor.x,k.y-room.prevDoor.y)<44){sfx('door');level3.currentRoom=Math.max(0,level3.currentRoom-1);k.x=340;k.y=420;level3.inThroneRoom=(level3.currentRoom===3);musicForState();}}
+
+  // ===== SETTINGS CLICK =====
+  canvas.addEventListener('click',(ev)=>{if(!showSettings)return;const r=canvas.getBoundingClientRect();const cx=(ev.clientX-r.left)*(W/r.width),cy=(ev.clientY-r.top)*(H/r.height);
+    if(cy>140&&cy<180){if(cx>140&&cx<280){settings.difficulty='easy';sfx('menu');spawnEnemies();}if(cx>300&&cx<440){settings.difficulty='hard';sfx('menu');spawnEnemies();}}
+    if(cy>220&&cy<260){if(cx>140&&cx<280){settings.knightsFollow=true;sfx('menu');}if(cx>300&&cx<440){settings.knightsFollow=false;sfx('menu');}}
+    if(cy>300&&cy<340){if(cx>140&&cx<280){settings.showDirections=true;sfx('menu');}if(cx>300&&cx<440){settings.showDirections=false;sfx('menu');}}
+  });
+
+  // ===== UPDATE =====
+  function update(){if(showRewards||showSettings)return;
+    if(state==='play')updatePlay();
+    else if(state==='boat')updateBoat();
+    else if(state==='level2')updateLevel2();
+    else if(state==='flying')updateFlying();
+    else if(state==='level3')updateLevel3();}
+
+  function updatePlay(){if(interior){const sp=2.4;if(keys['w']||keys['arrowup'])interior._py-=sp;if(keys['a']||keys['arrowleft'])interior._px-=sp;if(keys['d']||keys['arrowright'])interior._px+=sp;if(keys['arrowdown'])interior._py+=sp;interior._px=Math.max(20,Math.min(660,interior._px));interior._py=Math.max(20,Math.min(460,interior._py));updateHud();return;}
+    const sp=2.2;let nx=player.x,ny=player.y;
+    if(keys['w'])ny-=sp;if(keys['a']){nx-=sp;player.facing=-1;}if(keys['d']){nx+=sp;player.facing=1;}
+    if(keys['arrowdown'])ny+=sp;if(keys['arrowup'])ny-=sp;if(keys['arrowleft']){nx-=sp;player.facing=-1;}if(keys['arrowright']){nx+=sp;player.facing=1;}
+    const blk=(px,py)=>{const c=[[px,py],[px+16,py],[px,py+16],[px+16,py+16]];for(const[cx,cy]of c){const tx=Math.floor(cx/TILE),ty=Math.floor(cy/TILE);if(tx<0||ty<0||tx>=MAP_W||ty>=MAP_H)return true;if([2,4].includes(map[ty][tx]))return true;}return false;};
+    if(!blk(nx,player.y))player.x=nx;if(!blk(player.x,ny))player.y=ny;
+    if(player.swinging>0){player.swinging--;const sx=player.x+(player.facing>0?16:-16),sy=player.y;enemies.forEach(e=>{if(e.hearts>0&&Math.abs(e.x-sx)<32&&Math.abs(e.y-sy)<32&&player.swinging===11){e.hearts-=(settings.difficulty==='easy'?3:2)+player.sword;sfx('hit');if(e.hearts<=0&&(e.type==='dragon'||e.type==='king'))sfx('dragon-roar');}});}
+    if(player.invuln>0)player.invuln--;
+    enemies.forEach(e=>{if(e.hearts<=0)return;
+      if(settings.knightsFollow){const dx=player.x-e.x,dy=player.y-e.y,d=Math.hypot(dx,dy);if(d<200){const s2=settings.difficulty==='easy'?0.7:1.1;e.x+=(dx/d)*s2;e.y+=(dy/d)*s2;}}
+      if(Math.abs(e.x-player.x)<18&&Math.abs(e.y-player.y)<18&&player.invuln===0){const red=player.armor>=3?1:(player.armor>=1?0.5:0);player.hearts-=Math.max(1,Math.round(1-red));player.invuln=settings.difficulty==='easy'?70:40;sfx('hurt');if(player.hearts<=0){state='lose';stopMusic();sfx('defeat');}}});
+    const king=enemies.find(e=>e.type==='king');if(king&&king.hearts<=0&&!kingDefeated){kingDefeated=true;sfx('victory');}
+    const tx=Math.floor((player.x+8)/TILE),ty=Math.floor((player.y+8)/TILE),t=map[ty]&&map[ty][tx];
+    let z='Grasslands';if(t===1)z='Forest';else if(t===2)z='Mountains';else if(t===3)z='Desert';else if(t===4)z='River';else if(t===6)z='Knights Castle [E]';else if(t===7)z='Robbers Castle [E]';else if(t===8)z='Cave [E]';else if(t===9)z='Crack [E]';
+    if(kingDefeated&&Math.hypot(player.x-dock.x,player.y-dock.y)<40)z='⛵ Boat — press E to sail';
+    zoneEl.textContent=z;updateHud();}
+  function updateBoat(){boat.progress+=0.6;boat.x=80+boat.progress*5;boat.y=240+Math.sin(boat.progress*0.06)*12;if(boat.progress>100)startLevel2();}
+  function updateLevel2(){const k=sky.knight;const sp=3.5;
+    if(keys['w']||keys['arrowup'])k.y-=sp;if(keys['s']||keys['arrowdown'])k.y+=sp;
+    k.y=Math.max(40,Math.min(H-50,k.y));sky.cloudOffset=(sky.cloudOffset+1.5)%200;sky.spawnTimer--;
+    if(sky.spawnTimer<=0&&!sky.bossDefeated){sky.spawnTimer=settings.difficulty==='easy'?110:70;sky.enemies.push({x:W+40,y:80+Math.random()*(H-160),hearts:settings.difficulty==='easy'?2:3,maxH:settings.difficulty==='easy'?2:3,type:'rider',vx:-2.2,fireCd:80});}
+    if(!sky.kingRider&&sky._kills>=5&&!sky.bossDefeated){sky.kingRider={x:W+60,y:H/2,hearts:settings.difficulty==='easy'?6:10,maxH:settings.difficulty==='easy'?6:10,type:'king-rider',vx:-1.4,fireCd:50,bob:0};sky.enemies.push(sky.kingRider);sfx('dragon-roar');}
+    for(let i=sky.enemies.length-1;i>=0;i--){const e=sky.enemies[i];e.x+=e.vx;if(e.type==='king-rider'){e.bob+=0.08;e.y+=Math.sin(e.bob)*1.5;if(e.x<W*0.55)e.vx=0;}e.fireCd--;
+      if(e.fireCd<=0&&settings.knightsFollow){e.fireCd=e.type==='king-rider'?80:120;const dx=k.x-e.x,dy=k.y-e.y,d=Math.hypot(dx,dy);sky.fireballs.push({x:e.x,y:e.y+8,vx:(dx/d)*4,vy:(dy/d)*4});}else if(e.fireCd<=0)e.fireCd=120;
+      if(e.x<-60)sky.enemies.splice(i,1);}
+    for(let i=sky.bullets.length-1;i>=0;i--){const b=sky.bullets[i];b.x+=b.vx;if(b.x>W+40){sky.bullets.splice(i,1);continue;}for(let j=sky.enemies.length-1;j>=0;j--){const e=sky.enemies[j];if(Math.abs(b.x-e.x)<28&&Math.abs(b.y-e.y)<22){e.hearts--;sfx('hit');sky.bullets.splice(i,1);if(e.hearts<=0){if(e.type==='king-rider'){sky.bossDefeated=true;sky.kingRider=null;sky.enemies.splice(j,1);startLevel3();}else{sky._kills++;sky.enemies.splice(j,1);}}break;}}}
+    for(let i=sky.fireballs.length-1;i>=0;i--){const fb=sky.fireballs[i];fb.x+=fb.vx;fb.y+=fb.vy;if(fb.x<-30||fb.x>W+30||fb.y<-30||fb.y>H+30){sky.fireballs.splice(i,1);continue;}if(Math.abs(fb.x-k.x)<22&&Math.abs(fb.y-k.y)<18){if(player.invuln===0){k.hearts--;player.invuln=settings.difficulty==='easy'?70:40;sfx('hurt');if(k.hearts<=0){state='lose';stopMusic();sfx('defeat');}}sky.fireballs.splice(i,1);}}
+    if(player.invuln>0)player.invuln--;
+    let s='';for(let i=0;i<k.maxHearts;i++)s+=i<k.hearts?'❤':'♡';heartsEl.textContent=s;zoneEl.textContent=sky.kingRider?'🐉 DRAGON KING':'🐉 Sky Chase';gearEl.textContent='SPACE to shoot arrows';}
+  function updateFlying(){level3.flying.progress+=0.7;if(level3.flying.progress>100)enterCity();}
+  function updateLevel3(){const k=level3.knight,room=level3.rooms[level3.currentRoom];
+    if(!k.hidden){const sp=2.5;if(keys['w']||keys['arrowup'])k.y-=sp;if(keys['arrowdown'])k.y+=sp;if(keys['a']||keys['arrowleft']){k.x-=sp;k.facing=-1;}if(keys['d']||keys['arrowright']){k.x+=sp;k.facing=1;}k.x=Math.max(20,Math.min(W-20,k.x));k.y=Math.max(80,Math.min(H-30,k.y));}
+    if(k.swinging>0){k.swinging--;const sx=k.x+(k.facing>0?16:-16),sy=k.y;room.guards.forEach(g=>{if(g.hearts>0&&Math.abs(g.x-sx)<32&&Math.abs(g.y-sy)<32&&k.swinging===11){g.hearts-=(settings.difficulty==='easy'?3:2)+player.sword;sfx('hit');if(g.hearts<=0&&(g.type==='cityking'||g.type==='queen'))sfx('dragon-roar');}});}
+    if(k.invuln>0)k.invuln--;
+    room.guards.forEach(g=>{if(g.hearts<=0)return;
+      if(settings.knightsFollow&&!k.hidden){const dx=k.x-g.x,dy=k.y-g.y,d=Math.hypot(dx,dy);if(d<240){let s2=settings.difficulty==='easy'?0.8:1.3;if(g.type==='cityking'||g.type==='queen')s2*=0.85;g.x+=(dx/d)*s2;g.y+=(dy/d)*s2;}}
+      if(!k.hidden&&Math.abs(g.x-k.x)<20&&Math.abs(g.y-k.y)<20&&k.invuln===0){let dmg=1;if(g.type==='cityking')dmg=2;if(g.type==='queen')dmg=settings.difficulty==='easy'?1:2;const red=player.armor>=3?1:(player.armor>=1?0.5:0);k.hearts-=Math.max(1,Math.round(dmg-red));k.invuln=settings.difficulty==='easy'?70:40;sfx('hurt');if(k.hearts<=0){state='lose';stopMusic();sfx('defeat');}}});
+    if(room.isThrone&&room.guards.every(g=>g.hearts<=0)&&!level3.bossDone){level3.bossDone=true;state='win';stopMusic();sfx('victory');setTimeout(()=>startMusic('victory'),1500);}
+    if(k.hidden){const near=room.bushes.some(b=>Math.hypot(k.x-b.x,k.y-b.y)<b.r+10);if(!near)k.hidden=false;}
+    let s='';for(let i=0;i<k.maxHearts;i++)s+=i<k.hearts?'❤':'♡';heartsEl.textContent=s;zoneEl.textContent='🏰 '+room.title+(k.hidden?' · 🌿 HIDDEN':'');gearEl.textContent='M near 🌿 to hide';}
+  function updateHud(){let s='';for(let i=0;i<player.maxHearts;i++)s+=i<player.hearts?'❤':'♡';heartsEl.textContent=s;const sn=['none','metal','crystal','diamond'];gearEl.textContent=`Sword:${sn[player.sword]} · Armor:${sn[player.armor]} · Bow:${player.bow?'yes':'no'}`;}
+
+  // ===== DRAW =====
+  const colors={0:'#4a7a3a',1:'#2d5a2d',2:'#7a7a7a',3:'#d9c27a',4:'#3a6ea8',6:'#b8b8c8',7:'#5a3a3a'};
+  function draw(){ctx.clearRect(0,0,W,H);
+    if(state==='story')drawStory();
+    else if(state==='intro')drawIntro();
+    else if(state==='boat')drawBoat();
+    else if(state==='level2')drawLevel2();
+    else if(state==='flying')drawFlying();
+    else if(state==='level3')drawLevel3();
+    else if(state==='win')drawEnd(true);
+    else if(state==='lose')drawEnd(false);
+    else if(interior)drawInterior();
+    else drawWorld();
+    if(showRewards)drawRewards();
+    if(showSettings)drawSettings();}
+
+  function drawWorld(){const camX=Math.max(0,Math.min(MAP_W*TILE-W,player.x-W/2)),camY=Math.max(0,Math.min(MAP_H*TILE-H,player.y-H/2));
+    const sX=Math.floor(camX/TILE),eX=Math.ceil((camX+W)/TILE),sY=Math.floor(camY/TILE),eY=Math.ceil((camY+H)/TILE);
+    for(let y=sY;y<eY;y++)for(let x=sX;x<eX;x++){if(x<0||y<0||x>=MAP_W||y>=MAP_H)continue;const t=map[y][x];ctx.fillStyle=colors[t]||colors[0];if(t===8||t===9)ctx.fillStyle='#3a3a2a';ctx.fillRect(x*TILE-camX,y*TILE-camY,TILE,TILE);
+      if(t===2){ctx.fillStyle='#cfcfcf';ctx.beginPath();ctx.moveTo(x*TILE-camX+6,y*TILE-camY+24);ctx.lineTo(x*TILE-camX+16,y*TILE-camY+8);ctx.lineTo(x*TILE-camX+26,y*TILE-camY+24);ctx.fill();}
+      if(t===1){ctx.fillStyle='#1a3a1a';ctx.beginPath();ctx.arc(x*TILE-camX+16,y*TILE-camY+16,10,0,Math.PI*2);ctx.fill();}
+      if(t===6||t===7){const base=t===6?'#dcdcec':'#3a1a1a',flag=t===6?'#3b6cd6':'#a02020';ctx.fillStyle=base;ctx.fillRect(x*TILE-camX+4,y*TILE-camY+10,24,18);ctx.fillRect(x*TILE-camX+4,y*TILE-camY+6,6,6);ctx.fillRect(x*TILE-camX+13,y*TILE-camY+4,6,6);ctx.fillRect(x*TILE-camX+22,y*TILE-camY+6,6,6);ctx.fillStyle=flag;ctx.fillRect(x*TILE-camX+15,y*TILE-camY-2,2,8);ctx.fillRect(x*TILE-camX+17,y*TILE-camY-2,6,4);}
+      if(t===8){ctx.fillStyle='#1a1a1a';ctx.beginPath();ctx.arc(x*TILE-camX+16,y*TILE-camY+18,10,Math.PI,0);ctx.fill();}
+      if(t===9){ctx.strokeStyle='#1a1a1a';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x*TILE-camX+8,y*TILE-camY+6);ctx.lineTo(x*TILE-camX+18,y*TILE-camY+16);ctx.lineTo(x*TILE-camX+12,y*TILE-camY+26);ctx.stroke();}}
+    if(kingDefeated){const dx=dock.x-camX,dy=dock.y-camY;ctx.fillStyle='#7a4a1a';ctx.fillRect(dx-4,dy-12,28,8);ctx.fillRect(dx-4,dy-2,28,8);ctx.fillStyle='#5a3a1a';ctx.beginPath();ctx.moveTo(dx-2,dy+12);ctx.lineTo(dx+22,dy+12);ctx.lineTo(dx+18,dy+22);ctx.lineTo(dx+2,dy+22);ctx.closePath();ctx.fill();ctx.fillStyle='#3a2a0a';ctx.fillRect(dx+9,dy-6,2,18);ctx.fillStyle='#fff';ctx.beginPath();ctx.moveTo(dx+11,dy-6);ctx.lineTo(dx+22,dy+10);ctx.lineTo(dx+11,dy+10);ctx.closePath();ctx.fill();ctx.fillStyle='rgba(0,0,0,0.7)';ctx.fillRect(dx-30,dy-30,90,18);ctx.fillStyle='#ffcc33';ctx.font='bold 11px sans-serif';ctx.textAlign='center';ctx.fillText('⛵ E to sail',dx+15,dy-17);ctx.textAlign='start';}
+    pickups.forEach(p=>{ctx.fillStyle='#ff4d6d';ctx.beginPath();const px=p.x-camX,py=p.y-camY;ctx.moveTo(px,py+4);ctx.bezierCurveTo(px-8,py-6,px-14,py+6,px,py+14);ctx.bezierCurveTo(px+14,py+6,px+8,py-6,px,py+4);ctx.fill();});
+    enemies.forEach(e=>{if(e.hearts<=0)return;const ex=e.x-camX,ey=e.y-camY;
+      if(e.type==='dragon'){ctx.fillStyle='#7a1a1a';ctx.fillRect(ex-4,ey-2,28,22);ctx.fillStyle='#aa3030';ctx.fillRect(ex-2,ey,6,6);ctx.fillRect(ex+18,ey,6,6);}
+      else if(e.type==='king'){ctx.fillStyle='#3a1a3a';ctx.fillRect(ex-2,ey-2,24,24);ctx.fillStyle='#ffcc33';ctx.beginPath();ctx.moveTo(ex-2,ey-2);ctx.lineTo(ex+2,ey-10);ctx.lineTo(ex+6,ey-2);ctx.lineTo(ex+10,ey-10);ctx.lineTo(ex+14,ey-2);ctx.lineTo(ex+18,ey-10);ctx.lineTo(ex+22,ey-2);ctx.fill();ctx.fillStyle='#a02020';ctx.fillRect(ex-2,ey+10,24,12);}
+      else{ctx.fillStyle='#3a1a3a';ctx.fillRect(ex,ey,16,16);ctx.fillStyle='#882222';ctx.fillRect(ex+2,ey+2,12,4);}
+      const bw=e.type==='king'?30:20;ctx.fillStyle='#000';ctx.fillRect(ex-2,ey-6,bw,3);ctx.fillStyle='#3cd070';ctx.fillRect(ex-2,ey-6,bw*(e.hearts/e.maxH),3);});
+    drawKnight(player.x-camX,player.y-camY,player.facing,player.swinging>0);
+    const tx=Math.floor((player.x+8)/TILE),ty=Math.floor((player.y+8)/TILE),t=map[ty]&&map[ty][tx];
+    if([6,7,8,9].includes(t)){ctx.fillStyle='rgba(0,0,0,0.65)';ctx.fillRect(W/2-90,16,180,26);ctx.fillStyle='#fff';ctx.font='13px sans-serif';ctx.textAlign='center';ctx.fillText('Press E to enter',W/2,33);ctx.textAlign='start';}
+    if(settings.showDirections){const king=enemies.find(e=>e.type==='king');let tgt=(king&&king.hearts>0)?king:(kingDefeated?dock:null);
+      if(tgt){const dx=tgt.x-player.x,dy=tgt.y-player.y,ang=Math.atan2(dy,dx);ctx.fillStyle='rgba(0,0,0,0.6)';ctx.beginPath();ctx.arc(40,H-40,22,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#ffcc33';ctx.lineWidth=2;ctx.beginPath();ctx.arc(40,H-40,22,0,Math.PI*2);ctx.stroke();ctx.fillStyle='#ffcc33';ctx.beginPath();ctx.moveTo(40+Math.cos(ang)*16,H-40+Math.sin(ang)*16);ctx.lineTo(40+Math.cos(ang+2.6)*8,H-40+Math.sin(ang+2.6)*8);ctx.lineTo(40+Math.cos(ang-2.6)*8,H-40+Math.sin(ang-2.6)*8);ctx.fill();ctx.fillStyle='#fff';ctx.font='9px sans-serif';ctx.textAlign='center';ctx.fillText(tgt===dock?'BOAT':'KING',40,H-12);ctx.textAlign='start';}}}
+  function drawKnight(x,y,face,sw){const ac=['#9aa0aa','#c8c8d8','#9be0e8','#cfeaff'][player.armor];ctx.fillStyle=ac;ctx.fillRect(x,y,16,16);ctx.fillStyle='#f0c8a0';ctx.fillRect(x+4,y+2,8,6);ctx.fillStyle='#1a1a1a';ctx.fillRect(x+5,y+4,2,2);ctx.fillRect(x+9,y+4,2,2);
+    if(sw){ctx.fillStyle=['#aaa','#dde','#9ee','#ddf'][player.sword]||'#aaa';const sx=face>0?x+16:x-12;ctx.fillRect(sx,y+2,12,4);}
+    else{ctx.fillStyle=['#aaa','#dde','#9ee','#ddf'][player.sword]||'#aaa';const sx=face>0?x+14:x-4;ctx.fillRect(sx,y+8,6,2);}
+    if(player.invuln>0&&player.invuln%6<3){ctx.fillStyle='rgba(255,255,255,0.4)';ctx.fillRect(x,y,16,16);}}
+  function drawInterior(){ctx.fillStyle='#2a2a2a';ctx.fillRect(0,0,W,H);ctx.fillStyle='#3a3a3a';for(let yy=20;yy<H-20;yy+=40)for(let xx=20;xx<W-20;xx+=40)ctx.fillRect(xx,yy,36,36);
+    ctx.fillStyle='#7a5a2a';ctx.fillRect(interior.exit.x-24,interior.exit.y-10,48,40);ctx.fillStyle='#3a2a0a';ctx.fillRect(interior.exit.x-20,interior.exit.y-6,40,32);ctx.fillStyle='#ffe070';ctx.font='bold 16px sans-serif';ctx.textAlign='center';ctx.fillText('↓ EXIT ↓',interior.exit.x,interior.exit.y+10);ctx.font='12px sans-serif';ctx.fillStyle='#fff';ctx.fillText('press E to leave',interior.exit.x,interior.exit.y+50);ctx.textAlign='start';
+    ctx.fillStyle='#fff';ctx.font='16px sans-serif';ctx.textAlign='center';const titles={cave:'A dark cave',crack:'Inside the crack',knight_castle:'Your castle — full heal',robber_castle:'Robber Castle (abandoned)'};ctx.fillText(titles[interior.kind],W/2,24);ctx.textAlign='start';
+    interior.items.forEach(it=>{if(it.kind==='sword'){ctx.fillStyle=['#aaa','#dde','#9ee','#ddf'][it.tier];ctx.fillRect(it.x-2,it.y-10,4,20);ctx.fillStyle='#7a4a1a';ctx.fillRect(it.x-6,it.y+8,12,4);}
+      else if(it.kind==='armor'){ctx.fillStyle=['#9aa0aa','#c8c8d8','#9be0e8','#cfeaff'][it.tier];ctx.fillRect(it.x-10,it.y-10,20,20);}
+      else if(it.kind==='bow'){ctx.strokeStyle='#c08040';ctx.lineWidth=3;ctx.beginPath();ctx.arc(it.x,it.y,12,-Math.PI/2,Math.PI/2);ctx.stroke();}
+      else if(it.kind==='heart-full'){ctx.fillStyle='#ff4d6d';ctx.beginPath();ctx.arc(it.x-6,it.y,8,0,Math.PI*2);ctx.arc(it.x+6,it.y,8,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.moveTo(it.x-12,it.y+2);ctx.lineTo(it.x+12,it.y+2);ctx.lineTo(it.x,it.y+18);ctx.fill();}
+      ctx.fillStyle='#fff';ctx.font='11px sans-serif';ctx.textAlign='center';ctx.fillText('P to pick up',it.x,it.y+26);ctx.textAlign='start';});
+    drawKnight(interior._px-8,interior._py-8,1,player.swinging>0);}
+  function drawBoat(){ctx.fillStyle='#3a6ea8';ctx.fillRect(0,0,W,H);ctx.fillStyle='#5a8ec8';for(let i=0;i<8;i++){const yy=60+i*55+Math.sin(boat.progress*0.05+i)*5;ctx.fillRect((i*80-boat.progress*2)%W,yy,60,4);}
+    const iX=W-boat.progress*4;ctx.fillStyle='#3a3a2a';ctx.beginPath();ctx.moveTo(iX,240);ctx.lineTo(iX+40,200);ctx.lineTo(iX+100,240);ctx.fill();
+    ctx.fillStyle='#5a3a1a';ctx.beginPath();ctx.moveTo(boat.x-30,boat.y+10);ctx.lineTo(boat.x+30,boat.y+10);ctx.lineTo(boat.x+22,boat.y+26);ctx.lineTo(boat.x-22,boat.y+26);ctx.closePath();ctx.fill();ctx.fillStyle='#3a2a0a';ctx.fillRect(boat.x-2,boat.y-30,4,40);ctx.fillStyle='#fff';ctx.beginPath();ctx.moveTo(boat.x+2,boat.y-30);ctx.lineTo(boat.x+30,boat.y+8);ctx.lineTo(boat.x+2,boat.y+8);ctx.closePath();ctx.fill();
+    drawKnight(boat.x-8,boat.y-12,1,false);
+    ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(0,0,W,40);ctx.fillStyle='#fff';ctx.font='bold 18px Georgia,serif';ctx.textAlign='center';ctx.fillText('Sailing to LEVEL 2 — The Sky Realm',W/2,26);ctx.textAlign='start';}
+  function drawLevel2(){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#7ec0f0');g.addColorStop(1,'#cfe6f5');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='rgba(255,255,255,0.85)';for(let i=0;i<5;i++){const cx=(W-sky.cloudOffset-i*180)%(W+200)-80,cy=60+(i*47%200);ctx.beginPath();ctx.arc(cx,cy,26,0,Math.PI*2);ctx.arc(cx+24,cy+6,20,0,Math.PI*2);ctx.arc(cx-24,cy+8,22,0,Math.PI*2);ctx.fill();}
+    ctx.fillStyle='#5a8a4a';ctx.fillRect(0,H-30,W,30);
+    const k=sky.knight;ctx.fillStyle='#3b6cd6';ctx.fillRect(k.x-20,k.y+4,50,18);ctx.fillStyle='#5a8eea';ctx.fillRect(k.x+24,k.y+2,10,8);
+    const wY=Math.sin(performance.now()*0.02)*4;ctx.fillStyle='#2a4ca6';ctx.beginPath();ctx.moveTo(k.x-4,k.y+8);ctx.lineTo(k.x+8,k.y-12+wY);ctx.lineTo(k.x+18,k.y+6);ctx.fill();
+    ctx.fillStyle=['#9aa0aa','#c8c8d8','#9be0e8','#cfeaff'][player.armor];ctx.fillRect(k.x,k.y-10,14,14);ctx.fillStyle='#f0c8a0';ctx.fillRect(k.x+3,k.y-8,8,5);
+    sky.enemies.forEach(e=>{if(e.type==='king-rider'){ctx.fillStyle='#5a1010';ctx.fillRect(e.x-26,e.y+4,60,22);ctx.fillStyle='#a02020';ctx.fillRect(e.x-30,e.y+2,12,10);const w=Math.sin(performance.now()*0.025)*5;ctx.fillStyle='#3a0a0a';ctx.beginPath();ctx.moveTo(e.x+4,e.y+8);ctx.lineTo(e.x-4,e.y-14+w);ctx.lineTo(e.x-18,e.y+6);ctx.fill();ctx.fillStyle='#3a1a3a';ctx.fillRect(e.x,e.y-12,16,16);ctx.fillStyle='#ffcc33';ctx.beginPath();ctx.moveTo(e.x-1,e.y-12);ctx.lineTo(e.x+2,e.y-20);ctx.lineTo(e.x+5,e.y-12);ctx.lineTo(e.x+8,e.y-20);ctx.lineTo(e.x+11,e.y-12);ctx.lineTo(e.x+14,e.y-20);ctx.lineTo(e.x+17,e.y-12);ctx.fill();ctx.fillStyle='#000';ctx.fillRect(e.x-30,e.y-30,70,4);ctx.fillStyle='#3cd070';ctx.fillRect(e.x-30,e.y-30,70*(e.hearts/e.maxH),4);ctx.fillStyle='#ffcc33';ctx.font='bold 11px sans-serif';ctx.textAlign='center';ctx.fillText('DRAGON KING',e.x+5,e.y-34);ctx.textAlign='start';}
+      else{ctx.fillStyle='#7a1a1a';ctx.fillRect(e.x-18,e.y+4,40,16);ctx.fillStyle='#aa3030';ctx.fillRect(e.x-22,e.y+2,8,8);const w=Math.sin(performance.now()*0.03+e.x*0.01)*4;ctx.fillStyle='#5a1010';ctx.beginPath();ctx.moveTo(e.x+2,e.y+6);ctx.lineTo(e.x-4,e.y-10+w);ctx.lineTo(e.x-12,e.y+4);ctx.fill();ctx.fillStyle='#3a1a3a';ctx.fillRect(e.x-2,e.y-8,12,12);ctx.fillStyle='#000';ctx.fillRect(e.x-20,e.y-14,36,3);ctx.fillStyle='#3cd070';ctx.fillRect(e.x-20,e.y-14,36*(e.hearts/e.maxH),3);}});
+    ctx.fillStyle='#c08040';sky.bullets.forEach(b=>{ctx.fillRect(b.x-8,b.y-1,12,2);ctx.beginPath();ctx.moveTo(b.x+4,b.y);ctx.lineTo(b.x-2,b.y-4);ctx.lineTo(b.x-2,b.y+4);ctx.fill();});
+    sky.fireballs.forEach(fb=>{ctx.fillStyle='#ff7a1a';ctx.beginPath();ctx.arc(fb.x,fb.y,8,0,Math.PI*2);ctx.fill();ctx.fillStyle='#ffe070';ctx.beginPath();ctx.arc(fb.x,fb.y,4,0,Math.PI*2);ctx.fill();});
+    ctx.fillStyle='rgba(0,0,0,0.55)';ctx.fillRect(0,0,W,32);ctx.fillStyle='#fff';ctx.font='13px sans-serif';ctx.textAlign='center';ctx.fillText('LEVEL 2 · W/S to fly · SPACE to shoot',W/2,20);ctx.textAlign='start';}
+  function drawFlying(){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#ff9a4d');g.addColorStop(1,'#5a3a8a');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+    const cx=W-level3.flying.progress*4;ctx.fillStyle='#1a1a3a';for(let i=0;i<6;i++)ctx.fillRect(cx+i*40,H-90+(i%2)*-20,30,90);ctx.fillStyle='#0a0a2a';ctx.fillRect(cx+90,H-160,80,70);ctx.fillRect(cx+90,H-180,15,20);ctx.fillRect(cx+125,H-185,15,25);ctx.fillRect(cx+155,H-180,15,20);
+    const fx=W/2+Math.sin(level3.flying.progress*0.08)*10,fy=200+Math.cos(level3.flying.progress*0.06)*8;
+    ctx.fillStyle='#3b6cd6';ctx.fillRect(fx-25,fy+4,55,20);ctx.fillStyle='#5a8eea';ctx.fillRect(fx+30,fy+2,12,10);const w=Math.sin(performance.now()*0.02)*6;ctx.fillStyle='#2a4ca6';ctx.beginPath();ctx.moveTo(fx-6,fy+8);ctx.lineTo(fx+8,fy-16+w);ctx.lineTo(fx+22,fy+6);ctx.fill();
+    ctx.fillStyle=['#9aa0aa','#c8c8d8','#9be0e8','#cfeaff'][player.armor];ctx.fillRect(fx,fy-12,16,16);ctx.fillStyle='#f0c8a0';ctx.fillRect(fx+4,fy-10,8,5);
+    ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(0,0,W,46);ctx.fillStyle='#fff';ctx.font='bold 20px Georgia,serif';ctx.textAlign='center';ctx.fillText('Flying to LEVEL 3 — The City',W/2,28);ctx.textAlign='start';}
+  function drawLevel3(){const room=level3.rooms[level3.currentRoom];ctx.fillStyle=room.bg;ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='rgba(255,255,255,0.04)';for(let yy=80;yy<H-30;yy+=40)for(let xx=20;xx<W-20;xx+=40)ctx.fillRect(xx,yy,36,36);
+    ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(0,0,W,52);ctx.fillStyle='#ffcc33';ctx.font='bold 16px Georgia,serif';ctx.textAlign='center';ctx.fillText('LEVEL 3 · '+room.title,W/2,22);ctx.fillStyle='#fff';ctx.font='12px sans-serif';ctx.fillText(`Room ${level3.currentRoom+1}/4  ·  M near 🌿 to hide  ·  E at door`,W/2,42);ctx.textAlign='start';
+    room.bushes.forEach(b=>{ctx.fillStyle='#2a5a2a';ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,Math.PI*2);ctx.fill();ctx.fillStyle='#3a8a3a';ctx.beginPath();ctx.arc(b.x-8,b.y-6,b.r*0.7,0,Math.PI*2);ctx.arc(b.x+8,b.y-4,b.r*0.7,0,Math.PI*2);ctx.fill();
+      if(Math.hypot(level3.knight.x-b.x,level3.knight.y-b.y)<b.r+10){ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(b.x-26,b.y-b.r-22,52,18);ctx.fillStyle='#ffcc33';ctx.font='bold 11px sans-serif';ctx.textAlign='center';ctx.fillText('M = hide',b.x,b.y-b.r-9);ctx.textAlign='start';}});
+    function drawDoor(d,lk){ctx.fillStyle=lk?'#5a2020':'#7a5a2a';ctx.fillRect(d.x-30,d.y-26,60,52);ctx.fillStyle=lk?'#3a0a0a':'#3a2a0a';ctx.fillRect(d.x-26,d.y-22,52,44);ctx.fillStyle=lk?'#aa3030':'#ffe070';ctx.font='bold 13px sans-serif';ctx.textAlign='center';ctx.fillText(lk?'🔒 LOCKED':'↑ '+d.label,d.x,d.y+4);ctx.font='10px sans-serif';ctx.fillStyle='#fff';ctx.fillText(lk?'clear guards':'press E',d.x,d.y+20);ctx.textAlign='start';}
+    if(room.nextDoor){const ad=room.guards.every(g=>g.hearts<=0);drawDoor(room.nextDoor,!ad);}
+    if(room.prevDoor)drawDoor(room.prevDoor,false);
+    room.items.forEach(it=>{if(it.kind==='sword'){ctx.fillStyle=['#aaa','#dde','#9ee','#ddf'][it.tier];ctx.fillRect(it.x-2,it.y-10,4,20);ctx.fillStyle='#7a4a1a';ctx.fillRect(it.x-6,it.y+8,12,4);}else if(it.kind==='armor'){ctx.fillStyle=['#9aa0aa','#c8c8d8','#9be0e8','#cfeaff'][it.tier];ctx.fillRect(it.x-12,it.y-12,24,24);}else if(it.kind==='heart-full'){ctx.fillStyle='#ff4d6d';ctx.beginPath();ctx.arc(it.x-6,it.y,8,0,Math.PI*2);ctx.arc(it.x+6,it.y,8,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.moveTo(it.x-12,it.y+2);ctx.lineTo(it.x+12,it.y+2);ctx.lineTo(it.x,it.y+18);ctx.fill();}ctx.fillStyle='#fff';ctx.font='10px sans-serif';ctx.textAlign='center';ctx.fillText('press E',it.x,it.y+22);ctx.textAlign='start';});
+    room.guards.forEach(g=>{if(g.hearts<=0)return;
+      if(g.type==='cityking'){ctx.fillStyle='#3a1a3a';ctx.fillRect(g.x-14,g.y-14,28,28);ctx.fillStyle='#ffcc33';ctx.beginPath();ctx.moveTo(g.x-12,g.y-14);ctx.lineTo(g.x-8,g.y-22);ctx.lineTo(g.x-4,g.y-14);ctx.lineTo(g.x,g.y-22);ctx.lineTo(g.x+4,g.y-14);ctx.lineTo(g.x+8,g.y-22);ctx.lineTo(g.x+12,g.y-14);ctx.fill();ctx.fillStyle='#a02020';ctx.fillRect(g.x-14,g.y,28,14);ctx.fillStyle='#ffcc33';ctx.font='bold 10px sans-serif';ctx.textAlign='center';ctx.fillText('KING',g.x,g.y-26);ctx.textAlign='start';}
+      else if(g.type==='queen'){ctx.fillStyle='#5a1a5a';ctx.fillRect(g.x-12,g.y-14,24,28);ctx.fillStyle='#e8c0e8';ctx.beginPath();ctx.moveTo(g.x-10,g.y-14);ctx.lineTo(g.x-6,g.y-20);ctx.lineTo(g.x-2,g.y-14);ctx.lineTo(g.x+2,g.y-20);ctx.lineTo(g.x+6,g.y-14);ctx.lineTo(g.x+10,g.y-20);ctx.lineTo(g.x+12,g.y-14);ctx.fill();ctx.fillStyle='#c020c0';ctx.fillRect(g.x-12,g.y,24,14);ctx.fillStyle='#e8c0e8';ctx.font='bold 10px sans-serif';ctx.textAlign='center';ctx.fillText('QUEEN',g.x,g.y-24);ctx.textAlign='start';}
+      else{ctx.fillStyle='#9aa0aa';ctx.fillRect(g.x-8,g.y-8,16,16);ctx.fillStyle='#dcdcec';ctx.fillRect(g.x-7,g.y-7,5,5);ctx.fillStyle='#a02020';ctx.fillRect(g.x-9,g.y-3,3,8);}
+      const bw=(g.type==='cityking'||g.type==='queen')?40:22;ctx.fillStyle='#000';ctx.fillRect(g.x-bw/2,g.y-18,bw,3);ctx.fillStyle='#3cd070';ctx.fillRect(g.x-bw/2,g.y-18,bw*(g.hearts/g.maxH),3);});
+    const k=level3.knight;
+    if(k.hidden){ctx.fillStyle='#2a5a2a';ctx.beginPath();ctx.arc(k.x,k.y,18,0,Math.PI*2);ctx.fill();ctx.fillStyle='#3a8a3a';ctx.beginPath();ctx.arc(k.x-6,k.y-4,12,0,Math.PI*2);ctx.arc(k.x+6,k.y-2,12,0,Math.PI*2);ctx.fill();ctx.fillStyle='#fff';ctx.font='bold 11px sans-serif';ctx.textAlign='center';ctx.fillText('🌿 hidden',k.x,k.y-26);ctx.textAlign='start';}
+    else{ctx.fillStyle=['#9aa0aa','#c8c8d8','#9be0e8','#cfeaff'][player.armor];ctx.fillRect(k.x-8,k.y-8,16,16);ctx.fillStyle='#f0c8a0';ctx.fillRect(k.x-4,k.y-6,8,6);
+      if(k.swinging>0){ctx.fillStyle=['#aaa','#dde','#9ee','#ddf'][player.sword]||'#aaa';const sx=k.facing>0?k.x+8:k.x-20;ctx.fillRect(sx,k.y-6,12,4);}
+      if(k.invuln>0&&k.invuln%6<3){ctx.fillStyle='rgba(255,255,255,0.4)';ctx.fillRect(k.x-8,k.y-8,16,16);}}}
+  function drawStory(){ctx.fillStyle='#f5ecd0';ctx.fillRect(0,0,W,H);ctx.strokeStyle='#5a3a1a';ctx.lineWidth=8;ctx.strokeRect(20,20,W-40,H-40);ctx.fillStyle='#5a3a1a';ctx.fillRect(W/2-2,20,4,H-40);
+    const p=storyPages[storyPage];ctx.fillStyle='#2a1a0a';ctx.font='bold 22px Georgia,serif';ctx.textAlign='center';ctx.fillText(p.title,W/2,90);ctx.font='16px Georgia,serif';ctx.textAlign='left';
+    let yy=140;p.body.split('\n').forEach(line=>{const words=line.split(' ');let cur='';const lines=[];ctx.font='16px Georgia,serif';for(const wd of words){const test=cur?cur+' '+wd:wd;if(ctx.measureText(test).width>W-100){lines.push(cur);cur=wd;}else cur=test;}if(cur)lines.push(cur);lines.forEach(w=>{ctx.fillText(w,60,yy);yy+=24;});yy+=6;});
+    ctx.textAlign='center';ctx.fillStyle='#7a5a2a';ctx.font='italic 13px Georgia,serif';ctx.fillText('press SPACE to turn the page',W/2,H-60);ctx.textAlign='start';}
+  function drawIntro(){introTimer++;const idx=Math.floor(introTimer/90)%introScenes.length,sc=introScenes[idx];ctx.fillStyle='#0a0a1a';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff';ctx.font='14px sans-serif';ctx.textAlign='center';ctx.fillText('— GAME PREVIEW —',W/2,30);ctx.textAlign='start';
+    if(sc==='castle'){ctx.fillStyle='#3a3a4a';ctx.fillRect(W/2-140,120,280,220);ctx.fillStyle='#1a1a2a';ctx.fillRect(W/2-30,220,60,120);drawKnight(W/2-8+Math.sin(introTimer*0.05)*4,290,1,false);ctx.fillStyle='#fff';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.fillText('Three levels: world · sky · castle',W/2,400);ctx.textAlign='start';}
+    else if(sc==='dragon'){ctx.fillStyle='#7ec0f0';ctx.fillRect(0,0,W,H);const dx=360+Math.sin(introTimer*0.1)*8;ctx.fillStyle='#7a1a1a';ctx.fillRect(dx,200,120,50);ctx.fillStyle='#aa3030';ctx.fillRect(dx-30,200,40,30);ctx.fillStyle='#3a1a3a';ctx.fillRect(dx+30,178,24,24);ctx.fillStyle='#fff';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.fillText('LEVEL 2: dragon riders',W/2,400);ctx.textAlign='start';}
+    else if(sc==='robber'){ctx.fillStyle='#3a2a1a';ctx.fillRect(0,300,W,180);for(let i=0;i<3;i++){const ex=380+i*60;ctx.fillStyle='#3a1a3a';ctx.fillRect(ex,250,30,36);}drawKnight(200,260,1,true);ctx.fillStyle='#fff';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.fillText('Fight in the open world',W/2,400);ctx.textAlign='start';}
+    else if(sc==='pickup'){ctx.fillStyle='#3a6ea8';ctx.fillRect(0,200,W,280);ctx.fillStyle='#5a3a1a';ctx.beginPath();ctx.moveTo(W/2-40,320);ctx.lineTo(W/2+40,320);ctx.lineTo(W/2+30,350);ctx.lineTo(W/2-30,350);ctx.closePath();ctx.fill();drawKnight(W/2-8,300,1,false);ctx.fillStyle='#fff';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.fillText('Sail between levels',W/2,420);ctx.textAlign='start';}
+    else{ctx.fillStyle='#1a0a1a';ctx.fillRect(0,0,W,H);const cy=240;ctx.fillStyle='#3a1a3a';ctx.fillRect(W/2-80,cy-14,28,28);ctx.fillStyle='#ffcc33';ctx.fillRect(W/2-78,cy-22,4,8);ctx.fillRect(W/2-72,cy-22,4,8);ctx.fillRect(W/2-66,cy-22,4,8);ctx.fillRect(W/2-60,cy-22,4,8);ctx.fillStyle='#5a1a5a';ctx.fillRect(W/2+20,cy-14,28,28);ctx.fillStyle='#e8c0e8';ctx.fillRect(W/2+22,cy-22,4,8);ctx.fillRect(W/2+28,cy-22,4,8);ctx.fillRect(W/2+34,cy-22,4,8);ctx.fillRect(W/2+40,cy-22,4,8);ctx.fillStyle='#fff';ctx.font='bold 22px sans-serif';ctx.textAlign='center';ctx.fillText('LEVEL 3: KING & QUEEN',W/2,330);ctx.fillStyle='#ffcc33';ctx.font='bold 18px sans-serif';ctx.fillText('Press SPACE to play',W/2,410);ctx.textAlign='start';}}
+  function drawEnd(won){ctx.fillStyle=won?'#1a3a1a':'#3a1a1a';ctx.fillRect(0,0,W,H);ctx.fillStyle='#fff';ctx.font='bold 36px Georgia,serif';ctx.textAlign='center';ctx.fillText(won?'VICTORY':'DEFEAT',W/2,160);ctx.font='18px Georgia,serif';ctx.fillText(won?'The king and queen have fallen. Both kingdoms are free.':'The Knights Kingdom has fallen...',W/2,200);
+    ctx.fillStyle='#ffcc33';ctx.fillRect(W/2-110,340,220,50);ctx.fillStyle='#2a1a0a';ctx.font='bold 20px sans-serif';ctx.fillText(won?'PLAY AGAIN':'TRY AGAIN',W/2,372);ctx.font='13px sans-serif';ctx.fillStyle='#fff';ctx.fillText('press SPACE to restart',W/2,410);ctx.textAlign='start';}
+  function drawRewards(){ctx.fillStyle='rgba(0,0,0,0.85)';ctx.fillRect(0,0,W,H);ctx.fillStyle='#2a1a0a';ctx.fillRect(60,50,W-120,H-100);ctx.strokeStyle='#ffcc33';ctx.lineWidth=4;ctx.strokeRect(60,50,W-120,H-100);ctx.fillStyle='#ffcc33';ctx.font='bold 22px Georgia,serif';ctx.textAlign='center';ctx.fillText('★ YOUR REWARDS ★',W/2,90);
+    const tiers=['none','metal','crystal','diamond'],tc=['#9aa0aa','#c8c8d8','#9be0e8','#cfeaff'];
+    ctx.fillStyle='#fff';ctx.font='bold 16px sans-serif';ctx.textAlign='left';ctx.fillText('SWORDS',100,130);
+    for(let i=1;i<=3;i++){const yy=150+(i-1)*48,ow=player.sword>=i;ctx.fillStyle=ow?tc[i]:'#444';ctx.fillRect(110,yy,6,28);ctx.fillStyle=ow?'#7a4a1a':'#333';ctx.fillRect(104,yy+24,18,5);ctx.fillStyle=ow?'#fff':'#777';ctx.font='14px sans-serif';ctx.fillText(`${i}. ${tiers[i]} sword`,140,yy+18);if(ow){ctx.fillStyle='#3cd070';ctx.fillText('✓',280,yy+18);}}
+    ctx.fillStyle='#fff';ctx.font='bold 16px sans-serif';ctx.fillText('ARMOR',320,130);
+    for(let i=1;i<=3;i++){const yy=150+(i-1)*48,ow=player.armor>=i;ctx.fillStyle=ow?tc[i]:'#444';ctx.fillRect(330,yy,26,26);ctx.fillStyle=ow?'#fff':'#777';ctx.font='14px sans-serif';ctx.fillText(`${i}. ${tiers[i]} armor`,365,yy+18);if(ow){ctx.fillStyle='#3cd070';ctx.fillText('✓',510,yy+18);}}
+    ctx.fillStyle='#fff';ctx.font='bold 16px sans-serif';ctx.fillText('BOW & ARROWS',100,320);const bo=player.bow>0;ctx.strokeStyle=bo?'#c08040':'#444';ctx.lineWidth=3;ctx.beginPath();ctx.arc(120,350,14,-Math.PI/2,Math.PI/2);ctx.stroke();ctx.fillStyle=bo?'#fff':'#777';ctx.font='14px sans-serif';ctx.fillText(bo?'Bow & arrows ✓':'Bow & arrows (find in cave)',150,354);
+    ctx.fillStyle='#1a1a1a';ctx.fillRect(100,380,W-200,50);ctx.strokeStyle='#ffcc33';ctx.lineWidth=1;ctx.strokeRect(100,380,W-200,50);ctx.fillStyle='#fff';ctx.font='13px sans-serif';ctx.fillText(`Max hearts: ${player.maxHearts}    Current: ${player.hearts}`,120,400);ctx.fillText('Find better gear in caves and cracks.',120,420);
+    ctx.fillStyle='#ffcc33';ctx.font='italic 13px sans-serif';ctx.textAlign='center';ctx.fillText('click ★ button to close',W/2,H-70);ctx.textAlign='start';}
+  function drawSettings(){ctx.fillStyle='rgba(0,0,0,0.85)';ctx.fillRect(0,0,W,H);ctx.fillStyle='#1a1a3a';ctx.fillRect(60,50,W-120,H-100);ctx.strokeStyle='#5a8eea';ctx.lineWidth=4;ctx.strokeRect(60,50,W-120,H-100);ctx.fillStyle='#5a8eea';ctx.font='bold 22px Georgia,serif';ctx.textAlign='center';ctx.fillText('⚙ SETTINGS',W/2,90);
+    function tog(lbl,y,v1,v2,cur,l1,l2){ctx.fillStyle='#fff';ctx.font='bold 14px sans-serif';ctx.textAlign='left';ctx.fillText(lbl,100,y-20);ctx.fillStyle=cur===v1?'#5a8eea':'#3a3a5a';ctx.fillRect(140,y,140,40);ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.strokeRect(140,y,140,40);ctx.fillStyle='#fff';ctx.font='bold 14px sans-serif';ctx.textAlign='center';ctx.fillText(l1,210,y+25);ctx.fillStyle=cur===v2?'#5a8eea':'#3a3a5a';ctx.fillRect(300,y,140,40);ctx.strokeRect(300,y,140,40);ctx.fillStyle='#fff';ctx.fillText(l2,370,y+25);ctx.textAlign='start';}
+    tog('Difficulty',140,'easy','hard',settings.difficulty,'EASY','HARD');
+    tog('Knights follow you',220,true,false,settings.knightsFollow,'CHASE ON','CHASE OFF');
+    tog('Show direction compass',300,true,false,settings.showDirections,'DIRECTIONS ON','DIRECTIONS OFF');
+    ctx.fillStyle='#aaa';ctx.font='12px sans-serif';ctx.textAlign='center';ctx.fillText('In Level 3, press M near 🌿 to hide from enemies.',W/2,380);
+    ctx.fillStyle='#5a8eea';ctx.font='italic 13px sans-serif';ctx.fillText('click ⚙ button to close',W/2,H-70);ctx.textAlign='start';}
+
+  function resetGame(){player.x=3*TILE+8;player.y=10*TILE+8;player.hearts=8;player.maxHearts=8;player.sword=1;player.armor=0;player.bow=0;player.invuln=0;spawnEnemies();spawnPickups();interior=null;state='story';storyPage=0;showRewards=false;showSettings=false;kingDefeated=false;sky._kills=0;sky.bossDefeated=false;sky.kingRider=null;sky.enemies=[];sky.bullets=[];sky.fireballs=[];level3.bossDone=false;level3.currentRoom=0;level3.inThroneRoom=false;hud.style.display='none';hint.style.display='block';rewardsBtn.textContent='★ REWARDS';settingsBtn.textContent='⚙ SETTINGS';startMusic('story');}
+  function loop(){update();draw();requestAnimationFrame(loop);}loop();
+})();
+</script>
+</body>
+</html>
